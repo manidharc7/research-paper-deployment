@@ -1,0 +1,73 @@
+name: Deploy Infrastructure to AWS
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+env:
+  AWS_REGION: us-east-1
+  STACK_NAME: research-paper-management
+
+jobs:
+  deploy-infrastructure:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        aws-region: ${{ env.AWS_REGION }}
+
+    - name: Create ECR Repositories
+      run: |
+        # Create ECR repositories
+        aws ecr create-repository --repository-name research-paper-backend --region ${{ env.AWS_REGION }} || echo "Backend repository already exists"
+        aws ecr create-repository --repository-name research-paper-frontend --region ${{ env.AWS_REGION }} || echo "Frontend repository already exists"
+        aws ecr create-repository --repository-name research-paper-mysql --region ${{ env.AWS_REGION }} || echo "MySQL repository already exists"
+
+    - name: Deploy CloudFormation Stack
+      run: |
+        aws cloudformation deploy \
+          --template-file aws/cloudformation-template.yml \
+          --stack-name ${{ env.STACK_NAME }} \
+          --parameter-overrides \
+            VpcCIDR=10.0.0.0/16 \
+            PublicSubnet1CIDR=10.0.1.0/24 \
+            PublicSubnet2CIDR=10.0.2.0/24 \
+            PrivateSubnet1CIDR=10.0.3.0/24 \
+            PrivateSubnet2CIDR=10.0.4.0/24 \
+          --capabilities CAPABILITY_NAMED_IAM \
+          --region ${{ env.AWS_REGION }}
+
+    - name: Get Application URL
+      run: |
+        ALB_DNS=$(aws cloudformation describe-stacks \
+          --stack-name ${{ env.STACK_NAME }} \
+          --query 'Stacks[0].Outputs[?OutputKey==`LoadBalancerDNS`].OutputValue' \
+          --output text \
+          --region ${{ env.AWS_REGION }})
+        echo "Infrastructure deployed successfully!"
+        echo "Application will be available at: http://$ALB_DNS"
+        echo "ALB_DNS=$ALB_DNS" >> $GITHUB_ENV
+
+    - name: Comment on PR
+      if: github.event_name == 'pull_request'
+      uses: actions/github-script@v6
+      with:
+        script: |
+          const albDns = process.env.ALB_DNS;
+          github.rest.issues.createComment({
+            issue_number: context.issue.number,
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            body: `🏗️ **Infrastructure Deployed Successfully!**\n\nYour Research Paper Management System infrastructure is now ready!\n\n**Application URL:** http://${albDns}\n\n**Next Steps:**\n1. Deploy the backend service\n2. Deploy the frontend service\n3. Access your application!`
+          });
